@@ -8,12 +8,11 @@ import authRoutes from "./src/routes/auth.route.js"
 import agentRoutes from "./src/routes/agent.route.js"
 import sessionRoutes from "./src/routes/session.route.js"
 import messageRoutes from "./src/routes/message.route.js"
-import { startKeepAlive } from "./src/services/keepAlive.service.js"
 
 
 const app = express();
 
-// Render terminates TLS and forwards the request, so trust the proxy
+// vercel terminates TLS and forwards the request, so trust the proxy
 app.set("trust proxy", 1);
 
 app.use(express.json())
@@ -24,6 +23,7 @@ app.get("/", (req, res)=> {
     res.send("Agentic Learning API is running")
 })
 
+// kept independent of mongo so a health check never fails on a cold db
 app.get("/api/health", (req, res) => {
     res.json({
         success: true,
@@ -33,19 +33,46 @@ app.get("/api/health", (req, res) => {
     })
 })
 
+// on vercel there is no long-lived boot, so each instance connects on its
+// first request and reuses the cached connection for the rest of its life
+app.use(async (req, res, next) => {
+    try {
+        await connectDb();
+        next();
+    } catch (error) {
+        console.error("DB connection failed:", error?.message || error);
+
+        res.status(503).json({
+            success: false,
+            message: "database unavailable",
+        });
+    }
+})
+
 app.use("/api/auth", authRoutes)
 app.use("/api/agent", agentRoutes)
 app.use("/api/session", sessionRoutes)
 app.use("/api/message", messageRoutes)
 
-const port = process.env.PORT || 3001;
+// a thrown error must be answered here, otherwise the function is left in an
+// undefined state and vercel cannot recycle it cleanly
+app.use((error, req, res, next) => {
+    console.error("Unhandled error:", error);
 
-const startServer = async () => {
-  await connectDb();
-  app.listen(port, () => {
-    console.log(`Server running on port: ${port}`);
-    startKeepAlive();
-  });
-};
+    res.status(500).json({
+        success: false,
+        message: "internal server error",
+    });
+})
 
-startServer();
+// vercel imports this default export and runs it as a single function
+export default app;
+
+// a local `node index.js` still needs a real listener; vercel sets VERCEL=1
+if (!process.env.VERCEL) {
+    const port = process.env.PORT || 3001;
+
+    app.listen(port, () => {
+        console.log(`Server running on port: ${port}`);
+    });
+}

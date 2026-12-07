@@ -176,10 +176,12 @@ so the API key never reaches the browser.
   write. It is intentionally per-process — no Redis, no shared state.
 - **Cross-site cookies by default in production.** `SameSite=None; Secure` when
   `NODE_ENV=production` because the client (`vercel.app`) and the API
-  (`onrender.com`) are different registrable domains.
+  (`vercel.app`) are different registrable domains.
 - **Icon generation is fire-and-forget.** Agent creation returns immediately
   with a fallback glyph, then a background job upgrades the icon once Gemini
-  replies (hard 8 s deadline).
+  replies (hard 8 s deadline). The job is wrapped in `waitUntil()` so Vercel
+  keeps the invocation alive until it finishes, instead of freezing it the
+  moment the response is sent.
 
 ---
 
@@ -209,8 +211,8 @@ so the API key never reaches the browser.
 │   ├── public/
 │   └── .env.example
 │
-└── server/                        # Express API (Render)
-    ├── index.js                   # app bootstrap, mounts routes, connects DB
+└── server/                        # Express API (Vercel)
+    ├── index.js                   # exports the app; local listener for dev
     └── src/
         ├── config/                # db.js, cors.js, cookie.js
         ├── models/                # user, agent, learningSession, message
@@ -331,7 +333,7 @@ exist in the database first:
 
 | Variable                  | Required | Default                                                     | Notes                                                              |
 | ------------------------- | -------- | ----------------------------------------------------------- | ------------------------------------------------------------------ |
-| `PORT`                    | No       | `3001`                                                      | Local fallback only; Render injects its own `PORT`.                |
+| `PORT`                    | No       | `3001`                                                      | Local dev listener only. Vercel invokes the app as a function and ignores it. |
 | `NODE_ENV`                | Yes      | `development`                                               | `production` flips cookies to `Secure` + `SameSite=None`.           |
 | `MONGO_URI`               | Yes      | —                                                           | Atlas or local connection string.                                   |
 | `JWT_SECRET`              | Yes      | —                                                           | Long random string. Rotating it invalidates every active session.   |
@@ -644,19 +646,33 @@ Micro-interactions worth knowing about: the typewriter reveal
 
 ## Deployment
 
-The two halves deploy independently: the API to **Render**, the frontend to
-**Vercel**. The commit history reflects exactly this split.
+The two halves deploy independently, as **two separate Vercel projects**: one for
+the API (`server`) and one for the frontend (`client`). Each gets its own
+`*.vercel.app` domain.
 
-### 1. API on Render
+### 1. API on Vercel
 
 - Root directory: `server`
-- Build command: `npm ci`
-- Start command: `npm start`
+- Framework preset: **Express** (auto-detected from `index.js`)
+- Build command / output directory: **none** — leave the defaults. Vercel
+  detects Express automatically.
 - Node version: **20** (or newer)
-- Health check path: `/`
 
-Environment variables (set them in the Render dashboard — do **not** commit a
-`.env`):
+Vercel treats the whole Express app as a single Function. `index.js` exports the
+app as its default export and only calls `app.listen()` when `VERCEL` is unset,
+so the same file runs locally with `node index.js` and on Vercel unchanged.
+
+Because there is no long-lived server on Vercel:
+
+- The MongoDB connection is created lazily on the first request and reused for
+  the life of the function instance (see `src/config/db.js`).
+- The old self-ping / keep-alive job was removed — it existed only to stop the
+  free host from sleeping, and Vercel has nothing to ping.
+- Background work after a response (AI icon generation) is wrapped in
+  `waitUntil()` from `@vercel/functions` so the function is not frozen mid-job.
+
+Environment variables (set them in the Vercel project settings — do **not**
+commit a `.env`):
 
 ```
 NODE_ENV=production
@@ -665,12 +681,12 @@ JWT_SECRET=…
 JWT_EXPIRES_IN=7d
 GEMINI_API_KEY=…
 ADMIN_EMAIL=you@example.com
-CORS_ORIGINS=https://your-app.vercel.app
+CORS_ORIGINS=https://your-client.vercel.app
 ```
 
-Render injects `PORT` automatically. Because Render terminates TLS and forwards
-the request, `app.set("trust proxy", 1)` is enabled so `secure` cookies are
-emitted over the proxied connection.
+`PORT` is not needed on Vercel. `app.set("trust proxy", 1)` stays enabled because
+Vercel terminates TLS and forwards the request, so `secure` cookies are emitted
+over the proxied connection.
 
 ### 2. Client on Vercel
 
@@ -682,7 +698,7 @@ emitted over the proxied connection.
 Environment variables:
 
 ```
-NEXT_PUBLIC_API_URL=https://your-api.onrender.com
+NEXT_PUBLIC_API_URL=https://your-api.vercel.app
 ```
 
 Must be set **before** the build — `NEXT_PUBLIC_*` values are baked into the
@@ -690,14 +706,16 @@ bundle at build time, so changing it in the dashboard requires a redeploy.
 
 ### Cross-domain checklist
 
-Because the client and API live on different registrable domains in production:
+Because the client and API are two different `vercel.app` projects:
 
 - [ ] Both are served over **HTTPS**.
-- [ ] `NODE_ENV=production` on Render (triggers `Secure` + `SameSite=None`).
+- [ ] `NODE_ENV=production` on the API (triggers `Secure` + `SameSite=None`).
 - [ ] `CORS_ORIGINS` is the exact frontend origin, **no trailing slash**.
 - [ ] `CORS_ORIGINS` and `NEXT_PUBLIC_API_URL` use `https://`, not `http://`.
 - [ ] `CREDENTIALS` are enabled end to end (`credentials: "include"` in the
       client, `credentials: true` in the CORS options) — done.
+- [ ] The `MONGO_URI` user has network access from Vercel — allow `0.0.0.0/0` in
+      Atlas (Vercel functions have no fixed IP unless you enable Static IPs).
 
 ---
 
@@ -812,8 +830,7 @@ listening on `27017`. The server keeps booting but every route will error.
   via `@google/genai`.
 - **[Next.js](https://nextjs.org)** · **[React](https://react.dev)** ·
   **[Tailwind CSS](https://tailwindcss.com)** · **[Express](https://expressjs.com)**
-  · **[MongoDB](https://www.mongodb.com)** · **[Vercel](https://vercel.com)** ·
-  **[Render](https://render.com)**.
+  · **[MongoDB](https://www.mongodb.com)** · **[Vercel](https://vercel.com)**.
 
 Built end to end — backend, frontend, and all of it — by
 **Huzaifa Ameer** · [GitHub](https://www.github.com/huzaifa-ameeer/) ·

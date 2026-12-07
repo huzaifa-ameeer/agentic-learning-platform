@@ -1,4 +1,5 @@
-﻿import agentModel from "../models/agent.model.js";
+﻿import { waitUntil } from "@vercel/functions";
+import agentModel from "../models/agent.model.js";
 import learningSessionModel from "../models/learningSession.model.js";
 import { generateAgentIcon } from "../services/ai.service.js";
 import { fallbackIcon } from "../services/icon.service.js";
@@ -63,8 +64,10 @@ export const createAgent = async (req, res) => {
       iconSource: "fallback",
     });
 
-    // answer immediately, then let the model upgrade the icon in the background
-    void applyAiIcon(agent._id, { name, description });
+    // answer immediately, then let the model upgrade the icon in the background.
+    // waitUntil keeps the promise alive after the response on vercel (and is a
+    // no-op locally), otherwise the function could freeze before the update runs.
+    waitUntil(applyAiIcon(agent._id, { name, description }));
 
     return res.status(201).json({
       message: "agent created successfully",
