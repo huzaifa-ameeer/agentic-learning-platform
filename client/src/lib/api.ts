@@ -1,4 +1,9 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+// a trailing slash in NEXT_PUBLIC_API_URL would produce "host//api/..." and
+// take a redirect on every request, so normalise it away here
+const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001").replace(
+  /\/+$/,
+  "",
+);
 
 export class ApiError extends Error {
   status: number;
